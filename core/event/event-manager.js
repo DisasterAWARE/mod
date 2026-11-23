@@ -1879,6 +1879,17 @@ var EventManager = exports.EventManager = Montage.specialize(/** @lends EventMan
             */
 
             if (listenerTarget && (!registeredTargetForActivation || (registeredTargetForActivation && ((registeredTargetForActivation !== listenerTarget) && (registeredTargetForActivation.document !== listenerTarget)))) ) {
+                // Delegated DOM events share one native listener across targets.
+                // Keep it while another target still has registered listeners.
+                for (var registration of this._targetEventListeners) {
+                    var remainingTarget = registration[0],
+                        remainingListeners = registration[1].get(eventType);
+                    if (remainingListeners &&
+                        (remainingListeners.get(Event_CAPTURING_PHASE) || remainingListeners.get(Event_BUBBLING_PHASE)) &&
+                        this.actualDOMTargetForEventTypeOnTarget(eventType, remainingTarget) === listenerTarget) {
+                        return;
+                    }
+                }
                 this._observedTarget_byEventType_[eventType].delete(listenerTarget);
                 listenerTarget.nativeRemoveEventListener(eventType, this, true);
             }
@@ -2110,9 +2121,9 @@ var EventManager = exports.EventManager = Montage.specialize(/** @lends EventMan
             var eventTypeBucket;
             if (identifier) {
                 eventTypeBucket = this._bubbleMethodNameByEventTypeIdentifier_.get(eventType) || (this._bubbleMethodNameByEventTypeIdentifier_.set(eventType, new Map())).get(eventType);
-                return eventTypeBucket.get(identifier) || (eventTypeBucket.set(identifier, ("handle" + (capitalizedIdentifier || identifier.toCapitalized()) + (capitalizedEventType || eventType.toCapitalized())))).get(identifier);
+                return eventTypeBucket.get(identifier) || (eventTypeBucket.set(identifier, `handle${(capitalizedIdentifier || identifier.toCapitalized())}${(capitalizedEventType || eventType.toCapitalized())}`)).get(identifier);
             } else {
-                return this._bubbleMethodNameByEventType_.get(eventType) || (this._bubbleMethodNameByEventType_.set(eventType, ("handle" + (capitalizedEventType || eventType.toCapitalized())))).get(eventType);
+                return this._bubbleMethodNameByEventType_.get(eventType) || (this._bubbleMethodNameByEventType_.set(eventType, `handle${(capitalizedEventType || eventType.toCapitalized())}`)).get(eventType);
             }
         }
     },
@@ -2133,10 +2144,10 @@ var EventManager = exports.EventManager = Montage.specialize(/** @lends EventMan
             var eventTypeBucket;
             if (identifier) {
                 eventTypeBucket = this._catptureMethodNameByEventTypeIdentifier_.get(eventType) || (this._catptureMethodNameByEventTypeIdentifier_.set(eventType,new Map())).get(eventType);
-                return eventTypeBucket.get(identifier) || (eventTypeBucket.set(identifier,("capture" + (capitalizedIdentifier || identifier.toCapitalized()) + (capitalizedEventType || eventType.toCapitalized())))).get(identifier);
+                return eventTypeBucket.get(identifier) || (eventTypeBucket.set(identifier,`capture${(capitalizedIdentifier || identifier.toCapitalized())}${(capitalizedEventType || eventType.toCapitalized())}`)).get(identifier);
             } else {
                 return this._captureMethodNameByEventType_.get(eventType) ||
-                    (this._captureMethodNameByEventType_.set(eventType, ("capture" + (capitalizedEventType || eventType.toCapitalized())))).get(eventType);
+                    (this._captureMethodNameByEventType_.set(eventType, `capture${(capitalizedEventType || eventType.toCapitalized())}`)).get(eventType);
             }
         }
     },
@@ -2312,14 +2323,18 @@ var EventManager = exports.EventManager = Montage.specialize(/** @lends EventMan
                             (typeof MSPointerEvent !== "undefined" && typeof navigator !== "undefined" && navigator.msPointerEnabled)
                     ) {
                         Object.defineProperty(MutableEvent.prototype, "velocity", {
+                            configurable: true,
                             get: function () {
-                                return defaultEventManager.pointerMotion(this.pointerId).velocity;
+                                var motion = defaultEventManager.pointerMotion(this.pointerId);
+                                return motion && motion.velocity;
                             }
                         });
                     } else if (typeof Touch !== "undefined") {
                         Object.defineProperty(Touch.prototype, "velocity", {
+                            configurable: true,
                             get: function () {
-                                return defaultEventManager.pointerMotion(this.identifier).velocity;
+                                var motion = defaultEventManager.pointerMotion(this.identifier);
+                                return motion && motion.velocity;
                             }
                         });
                     }
@@ -2399,16 +2414,13 @@ var EventManager = exports.EventManager = Montage.specialize(/** @lends EventMan
                 return (this.memory[identifier] && (this.memory[identifier].size > 0));
             },
             storeEvent: function (mutableEvent) {
-                var isBrowserSupportPointerEvents = currentEnvironment.isBrowserSupportPointerEvents,
-                    event = mutableEvent instanceof MutableEvent ? mutableEvent._event : mutableEvent,
-                    pointerType = event
-                                    ? event.pointerType
-                                    : null;
-                if(!pointerType) return;
+                var event = mutableEvent instanceof MutableEvent ? mutableEvent._event || mutableEvent : mutableEvent,
+                    isPointerEvent = event.pointerId !== void 0,
+                    pointerType = event.pointerType;
 
-                if ((isBrowserSupportPointerEvents &&
+                if ((isPointerEvent &&
                     (pointerType === "mouse" || (window.MSPointerEvent && pointerType === window.MSPointerEvent.MSPOINTER_TYPE_MOUSE))) ||
-                    (!isBrowserSupportPointerEvents && event instanceof MouseEvent)) {
+                    (!isPointerEvent && event instanceof MouseEvent)) {
 
                     switch (mutableEvent.type) {
                         case "pointerdown":
@@ -2435,9 +2447,10 @@ var EventManager = exports.EventManager = Montage.specialize(/** @lends EventMan
                             this._storeMouse(mutableEvent);
                             break;
                     }
-                } else if ((isBrowserSupportPointerEvents &&
-                    (pointerType === "touch" || (window.MSPointerEvent && pointerType === window.MSPointerEvent.MSPOINTER_TYPE_TOUCH))) ||
-                    (window.TouchEvent !== void 0 && !isBrowserSupportPointerEvents && event instanceof TouchEvent)) {
+                } else if ((isPointerEvent &&
+                    (pointerType === "touch" || pointerType === "pen" || (window.MSPointerEvent &&
+                        (pointerType === window.MSPointerEvent.MSPOINTER_TYPE_TOUCH || pointerType === window.MSPointerEvent.MSPOINTER_TYPE_PEN)))) ||
+                    (window.TouchEvent !== void 0 && !isPointerEvent && event instanceof TouchEvent)) {
 
                     switch (event.type) {
                         case "pointerdown":
@@ -2462,25 +2475,29 @@ var EventManager = exports.EventManager = Montage.specialize(/** @lends EventMan
             },
 
             removeEvent: function (mutableEvent) {
-                var isBrowserSupportPointerEvents = currentEnvironment.isBrowserSupportPointerEvents,
-                    event = mutableEvent instanceof MutableEvent ? mutableEvent._event : mutableEvent;
+                var event = mutableEvent instanceof MutableEvent ? mutableEvent._event || mutableEvent : mutableEvent,
+                    isPointerEvent = event.pointerId !== void 0,
+                    pointerType = event.pointerType;
 
-                if ((isBrowserSupportPointerEvents &&
-                    (mutableEvent.pointerType === "mouse" || (window.MSPointerEvent && mutableEvent.pointerType === window.MSPointerEvent.MSPOINTER_TYPE_MOUSE))) ||
-                    (!isBrowserSupportPointerEvents && event instanceof MouseEvent)) {
+                if ((isPointerEvent &&
+                    (pointerType === "mouse" || (window.MSPointerEvent && pointerType === window.MSPointerEvent.MSPOINTER_TYPE_MOUSE))) ||
+                    (!isPointerEvent && event instanceof MouseEvent)) {
 
-                    if (mutableEvent.type === "mouseup" || mutableEvent.type === "pointerup" || mutableEvent.type === "MSPointerUp") {
+                    if (mutableEvent.type === "mouseup" || mutableEvent.type === "pointerup" || mutableEvent.type === "MSPointerUp" ||
+                        mutableEvent.type === "pointercancel" || mutableEvent.type === "MSPointerCancel") {
                         defaultEventManager._isMouseDragging = false;
 
                         if (defaultEventManager._isStoringMouseEventsWhileDraggingOnly) {
                             this.clear("mouse");
                         }
                     }
-                } else if ((isBrowserSupportPointerEvents &&
-                    (mutableEvent.pointerType === "touch" || (window.MSPointerEvent && mutableEvent.pointerType === window.MSPointerEvent.MSPOINTER_TYPE_TOUCH))) ||
-                    (window.TouchEvent !== void 0 && !isBrowserSupportPointerEvents && event instanceof TouchEvent)) {
+                } else if ((isPointerEvent &&
+                    (pointerType === "touch" || pointerType === "pen" || (window.MSPointerEvent &&
+                        (pointerType === window.MSPointerEvent.MSPOINTER_TYPE_TOUCH || pointerType === window.MSPointerEvent.MSPOINTER_TYPE_PEN)))) ||
+                    (window.TouchEvent !== void 0 && !isPointerEvent && event instanceof TouchEvent)) {
 
-                    if (mutableEvent.type === "touchend" || mutableEvent.type === "pointerup" || mutableEvent.type === "MSPointerUp") {
+                    if (mutableEvent.type === "touchend" || mutableEvent.type === "touchcancel" || mutableEvent.type === "pointerup" || mutableEvent.type === "MSPointerUp" ||
+                        mutableEvent.type === "pointercancel" || mutableEvent.type === "MSPointerCancel") {
                         if (mutableEvent.changedTouches) {
                             for (var i = 0, changedTouches = mutableEvent.changedTouches, iChangedTouch; (iChangedTouch = changedTouches[i]); i++) {
                                 this.remove(iChangedTouch.identifier);
@@ -2501,7 +2518,8 @@ var EventManager = exports.EventManager = Montage.specialize(/** @lends EventMan
 
                 Object.defineProperty(event, "velocity", {
                     get: function () {
-                        return defaultEventManager.pointerMotion("mouse").velocity;
+                        var motion = defaultEventManager.pointerMotion("mouse");
+                        return motion && motion.velocity;
                     }
                 });
             },
@@ -3196,6 +3214,7 @@ var EventManager = exports.EventManager = Montage.specialize(/** @lends EventMan
                         }
                         promise = this._invokeTargetListenerEntryForEvent(iTarget, nextEntry, mutableEvent, mutableEventPhase, undefined/*currentTargetIdentifierSpecificCaptureMethodName*/, undefined/*identifierSpecificCaptureMethodName*/, undefined/*captureMethodName*/, previousPromise);
 
+
                         // if(previousPromise && promise) {
                         //     if(!promises) {
                         //         promises = [previousPromise, promise];
@@ -3238,11 +3257,108 @@ var EventManager = exports.EventManager = Montage.specialize(/** @lends EventMan
         }
     },
 
+    _activeEventsByType: {
+        get: function () {
+            return this.__activeEventsByType || (this.__activeEventsByType = new Map());
+        }
+    },
+
+    _eventQueueByType: {
+        get: function () {
+            return this.__eventQueueByType || (this.__eventQueueByType = new Map());
+        }
+    },
+
+    _parseUrlTrackedTypes: {
+        value: function () {
+            if (typeof window !== "undefined") {
+                const params = new URLSearchParams(location.search);
+                const trackedTypes = params.get("trackedTypes");
+                return trackedTypes ? new Set(trackedTypes.split(",")) : null;
+            }
+            return null;
+        }
+    },
+
+
+    _trackedTargets: {
+        get: function () {
+            if (!this.__trackedTargets) {
+                let isLocalModding = currentEnvironment.isLocalModding;
+                this.__trackedTargets = this._parseUrlTrackedTypes() || (isLocalModding ? 
+                //Default tracked targets
+                new Set(
+                    ["Person", "EmploymentPosition"]
+                 ) : null);
+            }
+            return this.__trackedTargets;
+        }
+    },
+
+    _shouldTrackEvent: {
+        value: function (event) {
+            let trackingEnabled = this._trackedTargets !== null,
+                targetName = event.target.name;
+
+            return trackingEnabled && this._trackedTargets.has(targetName);
+        }
+    },
+
+    handleEvent: {
+        enumerable: false,
+        value: function (event) {
+            if (typeof window === "undefined") {
+                this._handleEvent(event);
+                return;
+            }
+
+            if (this._shouldTrackEvent(event)) {
+                let queued = this._activeEventsByType.has(event.type) &&  !this._hasActiveReferrer(event);
+                console.log(`[EventManager] received ${event.type} for target: ${event.target.name}, event.id: ${event.id}, event.referrerId: ${event.id}, queued: ${queued}, root: ${!queued && !this._activeEventsByType.has(event.type)}`, event);
+            }
+            if (this._activeEventsByType.has(event.type) &&  !this._hasActiveReferrer(event)) {
+                if (!this._eventQueueByType.has(event.type)) {
+                    this._eventQueueByType.set(event.type, []);
+                }
+                this._eventQueueByType.get(event.type).unshift(event);
+            } else if (!this._activeEventsByType.has(event.type)) {
+                this._activeEventsByType.set(event.type, new Set([event]));
+                this._handleEvent(event);
+            } else {
+                this._activeEventsByType.get(event.type).add(event);
+                this._handleEvent(event);
+            }
+        }
+    },
+
+    _hasActiveReferrer: {
+        value: function (event) {
+            let referrer;
+            if (event.referrer) {
+                return this._isActive(event.referrer) || this._hasActiveReferrer(event.referrer);
+            } else if (event.referrers) {
+                let i, n, isActive;
+                for (i = 0, n = event.referrers.length; i < n && !isActive; ++i) {
+                    isActive = this._isActive(event.referrers[i]) || this._hasActiveReferrer(event.referrers[i]);
+                }
+                return isActive;
+            }
+            return false;
+        }
+    },
+
+    _isActive: {
+        value: function (event) {
+            let activeByType = this._activeEventsByType.get(event.type);
+            return !!activeByType && activeByType.has(event);
+        }
+    },
+
     /**
      @function
      @param {Event} event The handled event.
      */
-    handleEvent: {
+    _handleEvent: {
         enumerable: false,
         value: function EventManager_handleEvent(event) {
             // if(event.type === "pointerdown" || event.type === "pointerup" || event.type.indexOf("press") !== -1) {
@@ -3263,6 +3379,24 @@ var EventManager = exports.EventManager = Montage.specialize(/** @lends EventMan
                 BUBBLING_PHASE = Event_BUBBLING_PHASE,
                 targetEntry, targetEntryForEventType,
                 promise;
+
+            if (this._shouldTrackEvent(event)) {
+                console.log(`[EventManager] handle ${event.type} for target ${event.target.name}, event.id: ${event.id}, event.referrerId: ${event.referrerId}`);
+            }
+
+            // if (event.tracksDispatchChain) {
+            //     if (this._previousEvent && this._previousEvent.dispatchChain && this._previousEvent.dispatchChain.length && event.dispatchChain) {
+            //         // console.log(`[EventManager] Mark Event ${event.target.objectDescriptor.name}`);
+            //         event.dispatchChain.push.apply(event.dispatchChain, this._previousEvent.dispatchChain);
+            //         event.dispatchChain.push(this._previousEvent);
+            //     } else if (this._previousEvent && event.dispatchChain) {
+            //         // console.log(`[EventManager] Push Previous Event ${event.target.objectDescriptor.name}`);
+            //         event.dispatchChain.push(this._previousEvent);
+            //     } else {
+            //         // console.log(`[EventManager] Record initial event ${event.target.objectDescriptor.name}`);
+            //     }
+            //     this._previousEvent = event;
+            // }
 
             if(this.isBrowser) {
                 if(
@@ -3398,8 +3532,36 @@ var EventManager = exports.EventManager = Montage.specialize(/** @lends EventMan
                     document.body.removeEventListener("DOMAttrModified", this.domModificationEventHandler, true);
                     document.body.removeEventListener("DOMCharacterDataModified", this.domModificationEventHandler, true);
                 }
+
+                // if (mutableEvent.target && mutableEvent.target.name && mutableEvent.type.indexOf("Operation") !== -1) {
+                //     console.log("EventManager _finalizeHandleEvent", mutableEvent.type, mutableEvent.target.name, mutableEvent.id, mutableEvent.referrerId, mutableEvent);
+                // }
+
+                //Handle next event
+                let type = mutableEvent.type,
+                    next;
+                if (this._eventQueueByType.has(type) && this._eventQueueByType.get(type).length) {
+                    next = this._eventQueueByType.get(type).pop();
+                    this._activeEventsByType.get(type).delete(event);
+                    this._activeEventsByType.get(type).add(next);
+                        this._handleEvent(next);
+                } else {
+                    this._activeEventsByType.delete(type);
+                    this._eventQueueByType.delete(type);
+                }
             }
 
+            // if (this._previousEvent === event || this._previousEvent === mutableEvent) {
+            //     this._previousEvent = event.dispatchChain[event.dispatchChain.length - 1];
+            //     let name = event.target.name || event.target.objectDescriptor.name,
+            //         previousName;
+            //     if (this._previousEvent) {
+            //         previousName = this._previousEvent.target.name || this._previousEvent.target.objectDescriptor.name;
+            //         // console.log(`[EventManager] Reset previous event ${event.identifier} ${name} ${event.type} to  ${this._previousEvent.identifier} ${previousName} ${this._previousEvent.type}`);
+            //     }  else {
+            //         // console.log(`[EventManager] Clear previous event ${event.identifier} ${name} ${event.type}`);
+            //     }
+            // } 
 
         }
     },
@@ -3571,6 +3733,11 @@ var EventManager = exports.EventManager = Montage.specialize(/** @lends EventMan
             if(listenerEntry.once) {
                 this.unregisterTargetEventListener(iTarget, mutableEvent.type, listener, listenerEntry);
             }
+
+            // if (result && result.then) {
+            //     mutableEvent.triggeredTargets = mutableEvent.triggeredTargets || [];
+            //     mutableEvent.triggeredTargets.push({target: iTarget, entry: listenerEntry, name: currentTargetIdentifierSpecificPhaseMethodName, result: result});
+            // }
 
             return result;
 

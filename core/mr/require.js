@@ -306,6 +306,9 @@ function locationByRemovingLastURLComponentKeepingSlash(location) {
                 location: dependency
             };
         }
+        if (!dependency.name && name) {
+            dependency.name = name;
+        }
         if (dependency.main) {
             dependency.location = config.mainPackageLocation;
         } else if (dependency.name) {
@@ -314,7 +317,7 @@ function locationByRemovingLastURLComponentKeepingSlash(location) {
             // TODO this has to add a test on version
             if (config.registry && config.registry.has(dependency.name)) {
                 dependency.location = config.registry.get(dependency.name);
-            } else if (config.packageLock) {
+            } else if (!dependency.location && config.packageLock) {
                 //There's a bug in node where config.location starts with file://
                 //and config.mainPackageLocation doesn't.
                 //So looking for lastIndexOf() then adding length to workaround,
@@ -387,10 +390,6 @@ function locationByRemovingLastURLComponentKeepingSlash(location) {
                 config.location,
                 dependency.location
             );
-        }
-
-        if(!dependency.name && name) {
-            dependency.name = name;
         }
 
         // register the package name so the location can be reused
@@ -1871,7 +1870,7 @@ function locationByRemovingLastURLComponentKeepingSlash(location) {
                         object._montage_metadata.aliases.push(name);
                         //object._montage_metadata.objectName = name;
                         //jshint +W106
-                    } else if ((typeof object.getInfoForObject === "function" || typeof object.constructor.getInfoForObject === "function" ) && !_Object.isSealed(object)) {
+                    } else if ((typeof object.getInfoForObject === "function" || typeof object.constructor.getInfoForObject === "function" || (typeof object === "function" && object.prototype && typeof object.prototype.getInfoForObject === "function")) && !_Object.isSealed(object)) {
 
                         // object._montage_metadata = new MontageMetadata(
                         //     require,
@@ -2061,7 +2060,7 @@ function locationByRemovingLastURLComponentKeepingSlash(location) {
         return function reelLoader(id, module) {
             if (id.endsWith(dotREEL)) {
                 //if(module.require.config.name === "mod" || module.require.config.name === "montage") {
-                if(id.startsWith("mod") || id.startsWith("montage")) {
+                if(id.startsWith("mod/") || id.startsWith("montage/")) {
                         module.redirect = `${id.substr(0,id.length-4)}${mod}/${reelExpression.exec(id)[1]}`;
                     module.extension = mod;
                     return module;

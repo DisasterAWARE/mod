@@ -31,7 +31,7 @@ const Object = global.Object, //Cache for scope traversal performance
     TransactionDescriptor = require("../model/transaction.mjson").montageObject,
     TransactionEvent = require("../model/transaction-event").TransactionEvent,
     ObjectStoreDescriptor = require("../model/object-store.mjson").montageObject,
-    ObjectPropertyStoreDescriptor = require("../model/object-property-store.mjson").montageObject
+    ObjectPropertyStoreDescriptor = require("../model/object-property-store.mjson").montageObject,
     isArray = Array.isArray;
 
 require("core/extras/string");
@@ -43,6 +43,12 @@ AuthorizationPolicyType.NoAuthorizationPolicy = AuthorizationPolicy.NONE;
 AuthorizationPolicyType.UpfrontAuthorizationPolicy = AuthorizationPolicy.UP_FRONT;
 AuthorizationPolicyType.OnDemandAuthorizationPolicy = AuthorizationPolicy.ON_DEMAND;
 AuthorizationPolicyType.OnFirstFetchAuthorizationPolicy = AuthorizationPolicy.ON_FIRST_FETCH;
+
+var AuthenticationPolicyType = new Montage();
+AuthenticationPolicyType.NoAuthenticationPolicy = AuthenticationPolicy.NONE;
+AuthenticationPolicyType.UpfrontAuthenticationPolicy = AuthenticationPolicy.UP_FRONT;
+AuthenticationPolicyType.OnDemandAuthenticationPolicy = AuthenticationPolicy.ON_DEMAND;
+AuthenticationPolicyType.OnFirstFetchAuthenticationPolicy = AuthenticationPolicy.ON_FIRST_FETCH;
 
 AuthenticationPolicy.NoAuthenticationPolicy = AuthenticationPolicy.NONE;
 AuthenticationPolicy.UpfrontAuthenticationPolicy = AuthenticationPolicy.UP_FRONT;
@@ -369,12 +375,43 @@ DataService.addClassProperties(
                             defaultEventManager.application.mainService =
                                 this;
                     }
+                } 
+
+                if (this.parentService === this.mainService) {
+                    ObjectDescriptor.addEventListener("prepareObjectDescriptor", this);
                 }
+                
 
                 if (this.authorizationPolicy === AuthorizationPolicyType.UpfrontAuthorizationPolicy) {
-                    exports.DataService.authorizationManager.registerServiceWithUpfrontAuthorizationPolicy(this);
+                    var self = this;
+                    this.authorizationPromise = exports.DataService.authorizationManager
+                        .authorizeService(this)
+                        .then(function (authorization) {
+                            self.authorization = authorization;
+                            return authorization;
+                        });
                 }
             },
+        },
+
+        handlePrepareObjectDescriptor: {
+            value: function (event) {
+                let objectDescriptor = event.detail,
+                    childServices, i, n;
+
+                if (this.handlesType(objectDescriptor)) {
+                    childServices = this.descendantServicesForType(objectDescriptor);
+                    if (Array.isArray(childServices)) {
+                        for (i = 0, n = childServices.length; i < n; i++) {
+                            objectDescriptor.registerHandlingService(childServices[i]);
+                        }
+                    } else if (childServices) {
+                        objectDescriptor.registerHandlingService(childServices);
+                    }
+                    
+                    objectDescriptor.registerHandlingService(this);
+                }
+            }
         },
 
         currentEnvironment: {
@@ -418,7 +455,7 @@ DataService.addClassProperties(
             },
             set: function (value) {
                 if (value !== this._childServiceTypes) {
-                    this._childServiceTypes = value;
+                    this.__childServiceTypes = value;
                 }
             },
         },
@@ -549,8 +586,7 @@ DataService.addClassProperties(
          */
         rootService: {
             get: function () {
-                return DataService.mainService;
-                //return this.parentService ? this.parentService.rootService : this;
+                return this.parentService ? this.parentService.rootService : this;
             },
         },
 
@@ -681,9 +717,23 @@ DataService.addClassProperties(
                     i,
                     n,
                     nIfEmpty = 1,
-                    isNotParentService;
+                    isNotParentService,
+                    service;
 
                 types = types || (child.model && child.model.objectDescriptors) || child.types;
+
+                if (child === this) {
+                    throw new Error("DataService cannot be added as a child of itself.");
+                }
+
+                service = this;
+                while (service) {
+                    if (service === child) {
+                        throw new Error("DataService child registration would create a parent-service cycle.");
+                    }
+                    service = service._parentService;
+                }
+
                 isNotParentService = child._parentService !== this;
                 // If the new child service already has a parent, remove it from
                 // that parent.
@@ -720,7 +770,7 @@ DataService.addClassProperties(
                     }
                 }
                 // Set the new child service's parent.
-                child._parentService = child.nextTarget = this;
+                child._parentService = this;
             },
         },
 
@@ -918,7 +968,13 @@ DataService.addClassProperties(
                 // });
 
                 if (typesPromises) {
-                    this._childServiceRegistrationPromise = Promise.all(typesPromises);
+                    if (this._childServiceRegistrationPromise) {
+                        this._childServiceRegistrationPromise = this._childServiceRegistrationPromise.then(() => {
+                            return Promise.all(typesPromises);
+                        });
+                    } else {
+                        this._childServiceRegistrationPromise = Promise.all(typesPromises);
+                    }
                 }
             },
         },
@@ -1075,10 +1131,80 @@ DataService.addClassProperties(
         objectDescriptorForType: {
             value: function (type) {
                 var descriptor =
-                    this._constructorToObjectDescriptorMap.get(type) ||
-                    (typeof type === "string" && this._moduleIdToObjectDescriptorMap[type]);
+                        this._constructorToObjectDescriptorMap.get(type) ||
+                        (typeof type === "string" && this._moduleIdToObjectDescriptorMap[type]),
+                    info,
+                    moduleId,
+                    moduleKeys,
+                    typeName,
+                    candidate,
+                    candidateModuleId,
+                    candidates,
+                    i,
+                    countI;
+
+                if (!descriptor && typeof type === "function") {
+                    try {
+                        info = Montage.getInfoForObject(type);
+                    } catch (error) {
+                        info = null;
+                    }
+
+                    if (info && info.moduleId && info.objectName) {
+                        // Descriptors can be registered by module id before their constructors are cached.
+                        moduleId = info.moduleId + "/" + info.objectName;
+                        descriptor = this._moduleIdToObjectDescriptorMap[moduleId];
+                    }
+
+                    if (!descriptor) {
+                        candidates = [];
+                        moduleKeys = Object.keys(this._moduleIdToObjectDescriptorMap);
+                        for (i = 0, countI = moduleKeys.length; i < countI; i++) {
+                            candidate = this._moduleIdToObjectDescriptorMap[moduleKeys[i]];
+                            if (candidate && candidates.indexOf(candidate) === -1) {
+                                candidates.push(candidate);
+                            }
+                        }
+                        for (i = 0, countI = this._childServiceTypes.length; i < countI; i++) {
+                            candidate = this._childServiceTypes[i];
+                            if (candidate && candidates.indexOf(candidate) === -1) {
+                                candidates.push(candidate);
+                            }
+                        }
+
+                        typeName = info && info.objectName || type.name;
+                        for (i = 0, countI = candidates.length; i < countI; i++) {
+                            candidate = candidates[i];
+                            candidateModuleId = candidate && candidate.module && candidate.module.id &&
+                                    candidate.exportName && candidate.module.id + "/" + candidate.exportName;
+
+                            if (moduleId && candidateModuleId &&
+                                    (moduleId === candidateModuleId ||
+                                    moduleId.endsWith("/" + candidateModuleId) ||
+                                    candidateModuleId.endsWith("/" + moduleId)) ||
+                                    typeName && candidate &&
+                                    (candidate.name === typeName || candidate.exportName === typeName)) {
+                                descriptor = candidate;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (descriptor) {
+                        if (!descriptor.object) {
+                            descriptor.object = type;
+                        }
+                        this._constructorToObjectDescriptorMap.set(type, descriptor);
+                    }
+                }
 
                 return descriptor || type;
+            },
+        },
+
+        _objectDescriptorForType: {
+            value: function (type) {
+                return this.objectDescriptorForType(type);
             },
         },
 
@@ -1299,7 +1425,11 @@ DataService.addClassProperties(
          */
         _getChildServiceForObject: {
             value: function (object) {
-                return this.childServiceForType(this.rootService._getObjectType(object));
+                var dataIdentifier = object && this._dataIdentifierByObject && this._dataIdentifierByObject.get(object),
+                    dataService = dataIdentifier && dataIdentifier.dataService;
+
+                return dataService && dataService !== this ? dataService :
+                    this.childServiceForType(this.rootService._getObjectType(object));
             },
         },
 
@@ -1971,6 +2101,10 @@ DataService.addClassProperties(
                             dataService.removeEventListener("");
                         }
 
+                        if (!dataService._dataObjectHasOwnPropertyChangeListener(this, key, listener, beforeChange)) {
+                            return;
+                        }
+
                         return this.propertyChanges_prototype_removeOwnPropertyChangeListener(
                             key,
                             listener,
@@ -1980,6 +2114,16 @@ DataService.addClassProperties(
                 }
                 return this.__dataObject_removeOwnPropertyChangeListener;
             },
+        },
+
+        _dataObjectHasOwnPropertyChangeListener: {
+            value: function (object, key, listener, beforeChange) {
+                var descriptor = PropertyChanges.getOwnPropertyChangeDescriptor(object, key),
+                    listeners = descriptor && (beforeChange ? descriptor._willChangeListeners : descriptor._changeListeners),
+                    current = listeners && listeners._current;
+
+                return current === listener || Array.isArray(current) && current.indexOf(listener) !== -1;
+            }
         },
 
         /***************************************************************************
@@ -2409,18 +2553,33 @@ DataService.addClassProperties(
         fetchObjectProperty: {
             value: function (object, propertyName, isObjectCreated, isUpdate) {
                 var childServices = this.childServicesForType(object.objectDescriptor),
-                    isHandler =
+                    handlesType =
                         /*(this.parentService && this.parentService._getChildServiceForObject(object) === this)*/ this.handlesType(
                             object.objectDescriptor
-                        ) &&
-                        (!childServices || (childServices && childServices.length == 0)),
-                    useDelegate = isHandler && typeof this.fetchRawObjectProperty === "function",
-                    delegateFunction = !useDelegate && isHandler && this._delegateFunctionForPropertyName(propertyName),
+                        ),
+                    hasPropertyDescriptorLookup = typeof this._propertyDescriptorForObjectAndName === "function",
+                    hasMappingLookup = typeof this.mappingForType === "function",
+                    mapping = handlesType && hasMappingLookup && this.mappingForType(object.objectDescriptor),
+                    mappingRule = mapping && mapping.objectMappingRuleForPropertyName(propertyName),
                     propertyDescriptor =
-                        !useDelegate &&
-                        !delegateFunction &&
-                        isHandler &&
-                        this._propertyDescriptorForObjectAndName(object, propertyName),
+                        hasPropertyDescriptorLookup &&
+                            this._propertyDescriptorForObjectAndName(object, propertyName) ||
+                        object.objectDescriptor && object.objectDescriptor.propertyDescriptorForName(propertyName) ||
+                        mappingRule && mappingRule.propertyDescriptor,
+                    isRelationshipProperty = !!(propertyDescriptor && propertyDescriptor._valueDescriptorReference),
+                    hasFetchRawObjectProperty = typeof this.fetchRawObjectProperty === "function",
+                    localDelegateFunction = this._delegateFunctionForPropertyName(propertyName),
+                    canMapObjectPropertyLocally = !!mappingRule &&
+                        typeof this.snapshotForObject === "function" &&
+                        typeof this.mapObjectToRawData === "function",
+                    shouldHandleLocally = handlesType &&
+                        (hasFetchRawObjectProperty || localDelegateFunction || canMapObjectPropertyLocally) &&
+                        (!childServices || childServices.length === 0 || localDelegateFunction ||
+                            (mappingRule && !mappingRule.serviceIdentifier)),
+                    isHandler = shouldHandleLocally,
+                    delegateFunction = isHandler && localDelegateFunction,
+                    useRawPropertyFetch = isHandler && !delegateFunction &&
+                        hasFetchRawObjectProperty && !isRelationshipProperty,
                     childService = !isHandler && this._getChildServiceForObject(object),
                     isObjectCreated = this.isObjectCreated(object),
                     debug = exports.DataService.debugProperties.has(propertyName);
@@ -2434,8 +2593,19 @@ DataService.addClassProperties(
                             ", set a breakpoint here."
                     );
                 }
+                if (
+                    handlesType &&
+                    propertyDescriptor &&
+                    !isRelationshipProperty &&
+                    !mappingRule &&
+                    !delegateFunction &&
+                    !hasFetchRawObjectProperty &&
+                    !(childService && childService._delegateFunctionForPropertyName(propertyName))
+                ) {
+                    return this.nullPromise;
+                }
 
-                return useDelegate
+                return useRawPropertyFetch
                     ? this.fetchRawObjectProperty(object, propertyName)
                     : delegateFunction
                     ? delegateFunction.call(this, object)
@@ -2456,12 +2626,22 @@ DataService.addClassProperties(
 
         childServicesFetchObjectProperty: {
             value: function (object, propertyName, isObjectCreated, isUpdate) {
+                var dataIdentifierService = object.dataIdentifier && object.dataIdentifier.dataService,
+                    childServices = this.childServicesForType(object.objectDescriptor),
+                    serviceIdentifiers = childServices && childServices.map(function (service) {
+                        return service.identifier;
+                    });
                 //Workaround for now:
-                if (object.dataIdentifier.dataService) {
-                    return object.dataIdentifier.dataService.fetchObjectProperty(object, propertyName, isObjectCreated, isUpdate);
+                if (dataIdentifierService && dataIdentifierService !== this) {
+                    return dataIdentifierService.fetchObjectProperty(object, propertyName, isObjectCreated, isUpdate);
                 }
 
-                throw "Data Services with multiple child services per ObjectDescriptor have to implement this method";
+                throw new Error("Data Services with multiple child services per ObjectDescriptor have to implement this method. objectDescriptor=" +
+                    (object.objectDescriptor && object.objectDescriptor.name) +
+                    ", propertyName=" + propertyName +
+                    ", service=" + this.identifier +
+                    ", dataIdentifierService=" + (dataIdentifierService && dataIdentifierService.identifier) +
+                    ", childServices=" + serviceIdentifiers);
                 //     /*
                 //         If there's more than one, we're entering the realm of decisions about how to deal with them.
                 //         That's why MuxDataService's and it's subclasses were created, to implement the various possible strategies.
@@ -2644,6 +2824,7 @@ DataService.addClassProperties(
                                             },
                                             function (failed) {
                                                 self._objectsBeingMapped.delete(object);
+                                                throw failed;
                                             }
                                         );
                                     }
@@ -2678,6 +2859,7 @@ DataService.addClassProperties(
                                     },
                                     function (failed) {
                                         self._objectsBeingMapped.delete(object);
+                                        throw failed;
                                     }
                                 );
                             }
@@ -2696,15 +2878,18 @@ DataService.addClassProperties(
          */
         _getOrUpdateObjectProperties: {
             value: function (object, names, start, isUpdate) {
-                var triggers, trigger, promises, promise, i, n;
+                var triggers, trigger, promises, promise, propertyName, i, n;
                 // Request each data value separately, collecting unique resulting
                 // promises into an array and a set, but avoid creating any array
                 // or set unless that's necessary.
                 triggers = this._getTriggersForObject(object);
                 for (i = start, n = names.length; i < n; i += 1) {
-                    trigger = triggers && triggers[names[i]];
+                    propertyName = names[i];
+                    trigger = triggers && triggers[propertyName];
                     promise = !trigger
                         ? this.nullPromise
+                        : !isUpdate && this._resolvePrimaryKeyScalarFromSnapshot(object, propertyName, trigger)
+                            ? this.nullPromise
                         : isUpdate
                             ? trigger.updateObjectProperty(object)
                             : trigger.getObjectProperty(object);
@@ -2732,6 +2917,64 @@ DataService.addClassProperties(
                     ? promises.array[0]
                     : Promise.all(promises.array).then(this.nullFunction);
             },
+        },
+
+        _resolvePrimaryKeyScalarFromSnapshot: {
+            value: function (object, propertyName, trigger) {
+                var propertyDescriptor = trigger && trigger.propertyDescriptor,
+                    isRelationshipProperty = !!(propertyDescriptor && propertyDescriptor._valueDescriptorReference),
+                    isCollectionProperty = trigger && (trigger.isToMany || propertyDescriptor && propertyDescriptor.collectionValueType !== undefined),
+                    objectDescriptor,
+                    mapping,
+                    rule,
+                    rawDataPrimaryKeys,
+                    rawPropertyName,
+                    isRawDataPrimaryKey,
+                    dataIdentifierService,
+                    snapshot,
+                    snapshotValue;
+
+                if (!propertyDescriptor || isRelationshipProperty || isCollectionProperty) {
+                    return false;
+                }
+
+                objectDescriptor = this.objectDescriptorForObject(object);
+                mapping = objectDescriptor && this.mappingForType && this.mappingForType(objectDescriptor);
+                rule = mapping && mapping.objectMappingRuleForPropertyName(propertyName);
+                rawDataPrimaryKeys = mapping && mapping.rawDataPrimaryKeys;
+                rawPropertyName = rule && rule.requirements && rule.requirements.length === 1 && rule.requirements[0];
+                isRawDataPrimaryKey = rawDataPrimaryKeys &&
+                    (typeof rawDataPrimaryKeys.indexOf === "function" ?
+                        rawDataPrimaryKeys.indexOf(rawPropertyName) !== -1 :
+                        typeof rawDataPrimaryKeys.has === "function" && rawDataPrimaryKeys.has(rawPropertyName));
+
+                if (!rawPropertyName || !isRawDataPrimaryKey) {
+                    return false;
+                }
+
+                if (object[trigger._privatePropertyName] !== undefined) {
+                    return true;
+                }
+
+                snapshot = typeof this.snapshotForObject === "function" && this.snapshotForObject(object);
+                if (!snapshot) {
+                    dataIdentifierService = object.dataIdentifier && object.dataIdentifier.dataService;
+                    snapshot = dataIdentifierService &&
+                        dataIdentifierService !== this &&
+                        typeof dataIdentifierService.snapshotForObject === "function" &&
+                        dataIdentifierService.snapshotForObject(object);
+                }
+                if (snapshot && Object.prototype.hasOwnProperty.call(snapshot, rawPropertyName)) {
+                    snapshotValue = snapshot[rawPropertyName];
+                    if (snapshotValue !== undefined) {
+                        object[trigger._privatePropertyName] = snapshotValue;
+                        trigger._setValueStatus(object, null);
+                        return true;
+                    }
+                }
+
+                return false;
+            }
         },
 
         /**
@@ -2867,17 +3110,18 @@ DataService.addClassProperties(
             value: function (object) {
                 //If we don't have a local / native one, we return the one assigned by the main service
                 //let dataIdentifier = this._dataIdentifierByObject.get(object) || object.dataIdentifier;
-                let dataIdentifier = this._dataIdentifierByObject.get(object);
+                let dataIdentifier = this._dataIdentifierByObject.get(object),
+                    mainService = this.mainService || this.rootService;
 
                 //When we merge in a graph of data object's it's possible that those objects are
-                if (!dataIdentifier && this !== this.mainService) {
-                    dataIdentifier = this.mainService.dataIdentifierForObject(object);
+                if (!dataIdentifier && this !== mainService) {
+                    dataIdentifier = mainService.dataIdentifierForObject(object);
                     if (!dataIdentifier) {
                         // throw "No dataIdentifier found for data object: "+object;
                         dataIdentifier = this.createDataIdentifierForObject(object);
-                        if (this.parentService === this.mainService) {
-                            this.mainService.registerUniqueObjectWithDataIdentifier(object, dataIdentifier);
-                            this.mainService.recordDataIdentifierForObject(dataIdentifier, object);
+                        if (this.parentService === mainService) {
+                            mainService.registerUniqueObjectWithDataIdentifier(object, dataIdentifier);
+                            mainService.recordDataIdentifierForObject(dataIdentifier, object);
                         }
                     }
                     this.registerUniqueObjectWithDataIdentifier(object, dataIdentifier);
@@ -2912,7 +3156,10 @@ DataService.addClassProperties(
                 ) {
                     //throw new Error("recordDataIdentifierForObject when one already exists:"+JSON.stringify(object));
                     console.error(
-                        "WARNING: recordDataIdentifierForObject when one already exists:" + JSON.stringify(object)
+                        "WARNING: recordDataIdentifierForObject when one already exists for " +
+                            (dataIdentifier.objectDescriptor && dataIdentifier.objectDescriptor.name) +
+                            " oldPrimaryKey=" + this._dataIdentifierByObject.get(object).primaryKey +
+                            " newPrimaryKey=" + dataIdentifier.primaryKey
                     );
                 }
                 /*
@@ -2976,7 +3223,9 @@ DataService.addClassProperties(
          */
         recordObjectForDataIdentifier: {
             value: function (object, dataIdentifier) {
-                this._objectByDataIdentifier.set(dataIdentifier, object);
+                if (dataIdentifier && typeof dataIdentifier === "object") {
+                    this._objectByDataIdentifier.set(dataIdentifier, object);
+                }
             },
         },
 
@@ -3089,14 +3338,15 @@ DataService.addClassProperties(
             value: function (type) {
                 if (this.isRootService) {
                     var service = this.childServiceForType(type),
+                        descriptor = this.objectDescriptorForType(type),
                         //Gives a chance to raw data service to provide a primary key for clien-side creation/
                         //Especially useful for systems that use uuid as primary keys.
                         //object = this._createDataObject(type, service.dataIdentifierForNewObjectWithObjectDescriptor(type))
                         object = this._createDataObject(
                             type,
-                            service.dataIdentifierForNewObjectWithObjectDescriptor(this.objectDescriptorForType(type))
+                            service.dataIdentifierForNewObjectWithObjectDescriptor(descriptor)
                         );
-
+                    
                     this.registerCreatedDataObject(object);
 
                     return object;
@@ -3185,13 +3435,13 @@ DataService.addClassProperties(
 
         registerDataObject: {
             value: function (aDataObject) {
-                this.registeredObjectsForObjectDescriptor(aDataObject.objectDescriptor).push(aDataObject);
+                this.registeredObjectsForObjectDescriptor(this.objectDescriptorForObject(aDataObject)).push(aDataObject);
             },
         },
 
         unregisterDataObject: {
             value: function (aDataObject) {
-                this.registeredObjectsForObjectDescriptor(aDataObject.objectDescriptor).delete(aDataObject);
+                this.registeredObjectsForObjectDescriptor(this.objectDescriptorForObject(aDataObject)).delete(aDataObject);
             },
         },
 
@@ -3212,41 +3462,64 @@ DataService.addClassProperties(
         _createDataObject: {
             value: function (type, dataIdentifier) {
                 var objectDescriptor = this.objectDescriptorForType(type),
-                    object = Object.create(this._getPrototypeForType(objectDescriptor)),
-                    dataIdentifierDataService = dataIdentifier.dataService,
-                    delegateDataIdentifier;
+                    prototype = this._getPrototypeForType(objectDescriptor),
+                    object,
+                    constructor = prototype && prototype.constructor,
+                    specializeConstructor = constructor && constructor.specializeConstructor,
+                    shouldCallConstructorWithNew = typeof constructor === "function" &&
+                        constructor !== Object,
+                    dataIdentifierDataService = dataIdentifier && dataIdentifier.dataService,
+                    originalDataIdentifier,
+                    delegateDataIdentifier,
+                    constructedObject;
                 // constructor = this._getPrototypeForType(objectDescriptor).constructor,
                 // object = new constructor;
                 // //object = Reflect.construct(constructor, this._emptyArray);
 
-                if (object) {
-                    delegateDataIdentifier =
+                ObjectDescriptor.prepareToDispatchDataOperation(objectDescriptor);
+
+                if (prototype) {
+                    originalDataIdentifier = dataIdentifier;
+                    delegateDataIdentifier = dataIdentifierDataService ?
                         dataIdentifierDataService.callDelegateMethod(
                             "dataIdentifierForRawDataServiceCreatingObjectWithDataIdentifier",
                             dataIdentifier.dataService,
                             dataIdentifier
-                        ) ?? dataIdentifier;
+                        ) ?? dataIdentifier :
+                        dataIdentifier;
+
+                    dataIdentifier = delegateDataIdentifier;
+
+                    if (shouldCallConstructorWithNew) {
+                        object = new constructor();
+                        if (Object.getPrototypeOf(object) !== prototype) {
+                            Object.setPrototypeOf(object, prototype);
+                        }
+                        this.registerUniqueObjectWithDataIdentifier(object, dataIdentifier);
+                    } else {
+                        object = Object.create(prototype);
+                        //This needs to be done before a user-land code can attempt to do
+                        //anything inside its constructor, like creating a binding on a relationships
+                        //causing a trigger to fire, not knowing about the match between identifier
+                        //and object... If that's feels like a real situation, it is.
+                        this.registerUniqueObjectWithDataIdentifier(object, dataIdentifier);
+                    }
 
                     /*
                     Our delegate overrode our dataIdentifier, we're going to keep a reference from
-                    dataIdentifier to the object
-                */
-                    if (delegateDataIdentifier !== dataIdentifier) {
-                        this.mainService.recordObjectForDataIdentifier(object, dataIdentifier);
-                        dataIdentifier = delegateDataIdentifier;
+                    the original dataIdentifier to the object.
+                    */
+                    if (delegateDataIdentifier !== originalDataIdentifier) {
+                        this.mainService.recordObjectForDataIdentifier(object, originalDataIdentifier);
                     }
-                    //This needs to be done before a user-land code can attempt to do
-                    //anything inside its constructor, like creating a binding on a relationships
-                    //causing a trigger to fire, not knowing about the match between identifier
-                    //and object... If that's feels like a real situation, it is.
-                    this.registerUniqueObjectWithDataIdentifier(object, dataIdentifier);
-                    // if (dataIdentifier && this.isUniquing) {
-                    //     this.recordDataIdentifierForObject(dataIdentifier, object);
-                    //     this.recordObjectForDataIdentifier(object, dataIdentifier);
-                    // }
 
-                    //This can't work with ES Classes
-                    //object = object.constructor.call(object) || object;
+                    // Legacy Montage constructors initialize template defaults
+                    // when there is no class constructor available to invoke.
+                    if (!shouldCallConstructorWithNew && typeof specializeConstructor === "function") {
+                        constructedObject = specializeConstructor.call(object);
+                        object = constructedObject || object;
+                    }
+
                     if (object) {
                         this._setObjectType(object, objectDescriptor);
                         this._objectDescriptorForObjectCache.set(object, objectDescriptor);
@@ -3255,11 +3528,13 @@ DataService.addClassProperties(
                         this.registerDataObject(object);
                     }
 
-                    dataIdentifierDataService.callDelegateMethod(
-                        "rawDataServiceDidCreateObject",
-                        dataIdentifierDataService,
-                        object
-                    );
+                    if (dataIdentifierDataService) {
+                        dataIdentifierDataService.callDelegateMethod(
+                            "rawDataServiceDidCreateObject",
+                            dataIdentifierDataService,
+                            object
+                        );
+                    }
                 }
                 return object;
             },
@@ -3283,7 +3558,7 @@ DataService.addClassProperties(
                 with different native RawData shapes
             */
                 //if (object && dataIdentifier && this.isRootService && this.isUniquing) {
-                if (object && dataIdentifier) {
+                if (object && dataIdentifier && typeof dataIdentifier === "object") {
                     this.recordDataIdentifierForObject(dataIdentifier, object);
                     this.recordObjectForDataIdentifier(object, dataIdentifier);
                 }
@@ -5327,6 +5602,8 @@ DataService.addClassProperties(
                         this.objectDescriptorsWithChanges
                     ));
 
+                ObjectDescriptor.prepareToDispatchDataOperation(TransactionDescriptor);
+
                 //console.log("saveChanges: transaction-"+this.identifier, transaction);
                 console.log(
                     "saveChanges: createdDataObjects [" + createdDataObjects.length + "]: ",
@@ -6258,17 +6535,40 @@ DataService.addClassProperties(
 
         _criteriaParametersReplacer: {
             value: function (key, value) {
-                return typeof value === "object"
-                    ? key === ""
-                        ? JSON.stringify(value, this._criteriaParametersReplacer)
-                        : value?.dataIdentifier
-                        ? value.dataIdentifier
-                        : !!value
-                        ? value.toString()
-                        : null
-                    : isArray(value)
-                    ? value.map(this._criteriaParametersReplacer)
-                    : value;
+                var objectDescriptor, module, moduleId;
+
+                if (isArray(value)) {
+                    return value.map(this._criteriaParametersReplacer);
+                }
+
+                if (typeof value === "object") {
+                    if (!value) {
+                        return null;
+                    }
+
+                    if (key === "") {
+                        return JSON.stringify(value, this._criteriaParametersReplacer);
+                    }
+
+                    if (value.dataIdentifier) {
+                        return value.dataIdentifier;
+                    }
+
+                    if (value.uuid || value.id || value.domain || value.url || value.name) {
+                        return value.uuid || value.id || value.domain || value.url || value.name;
+                    }
+
+                    objectDescriptor = value.objectDescriptor;
+                    module = objectDescriptor && objectDescriptor.objectDescriptorInstanceModule;
+                    moduleId = module && module.id || objectDescriptor && objectDescriptor.name;
+                    if (moduleId) {
+                        return moduleId;
+                    }
+
+                    return value.toString !== Object.prototype.toString ? value.toString() : null;
+                }
+
+                return value;
             },
         },
 
@@ -6322,6 +6622,49 @@ DataService.addClassProperties(
 
                 return criteriaExpressionMap.delete(this._criteriaExpressionMapKeyForDataQuery(dataStream.query));
             },
+        },
+
+        unregisterDataStreamsForObjectDescriptor: {
+            value: function (objectDescriptor) {
+                var map = this._dataStreamByObjectDescriptorByCriteriaExpressionByCriteriaParameters,
+                    didDelete = map.delete(objectDescriptor),
+                    descriptors = [],
+                    descriptor,
+                    i;
+
+                map.forEach(function (value, key) {
+                    descriptors.push(key);
+                });
+                for (i = 0; i < descriptors.length; i++) {
+                    descriptor = descriptors[i];
+                    if (this._areObjectDescriptorsEquivalent(descriptor, objectDescriptor)) {
+                        didDelete = map.delete(descriptor) || didDelete;
+                    }
+                }
+
+                return didDelete;
+            },
+        },
+
+        _areObjectDescriptorsEquivalent: {
+            value: function (a, b) {
+                var aModuleId,
+                    bModuleId;
+
+                if (!a || !b) {
+                    return false;
+                }
+
+                if (a === b) {
+                    return true;
+                }
+
+                aModuleId = a.module && a.module.id || a.moduleId;
+                bModuleId = b.module && b.module.id || b.moduleId;
+
+                return a.name && a.name === b.name &&
+                    (!aModuleId || !bModuleId || aModuleId === bModuleId);
+            }
         },
 
         /*
@@ -6486,6 +6829,13 @@ DataService.addClassProperties(
                 // make sure type is an object descriptor or a data object descriptor.
                 query.type = this.objectDescriptorForType(query.type);
 
+                // if (query.type.name === "EmploymentPosition" || query.type.name === "EmploymentPositionStaffing" || query.type.name === "Organization") {
+                //     let referred = query.hints.referrerOperations ? query.hints.referrerOperations.map(function (operation) {
+                //         return operation.id
+                //     }).join(",") : query.hints.referrerOperation ? query.hints.referrerOperation.id : "";
+                //     console.log("DataService.fetchData", query.type.name, referred);
+                // }
+
                 if (this.supportsDataOperation) {
                     //Check if we already have a DataStream pending for that same query:
                     if ((stream = this.registeredDataStreamMapForDataQuery(query))) {
@@ -6552,6 +6902,10 @@ DataService.addClassProperties(
                             //     stream.dataError(e);
                             // }
 
+                            ObjectDescriptor.prepareToDispatchDataOperation(query.type);
+
+
+
                             try {
                                 var readOperation = new DataOperation();
 
@@ -6589,7 +6943,11 @@ DataService.addClassProperties(
                                 if (query.criteria) {
                                     //readOperation.criteria = criteria.clone();
                                     readOperation.criteria = query.criteria;
+                                    if (query.criteria.parameters === "019a4e83-203a-76de-bf6f-7f26739d65fd") {
+                                        window.suborgOperation = readOperation;
+                                    }
                                 }
+
                                 if (query.sizeLimit) {
                                     readOperation.data.sizeLimit = query.sizeLimit;
                                 }
@@ -6620,7 +6978,14 @@ DataService.addClassProperties(
 
                                 if (query.hints) {
                                     readOperation.hints = query.hints;
+                                    if (query.hints.referrerOperation) {
+                                        readOperation.referrer = query.hints.referrerOperation;
+                                    }
+                                    if (query.hints.referrerOperations) {
+                                        readOperation.referrers = query.hints.referrerOperations;
+                                    }
                                 }
+                                
 
                                 /*
                         this is half-assed, we're mapping full objects to RawData, but not the properties in the expression.
@@ -7217,7 +7582,13 @@ DataService.addClassProperties(
             value: function (changeEvent) {
                 //Adding check to avoid changes from property-fetching
                 let trigger = this._triggerForObjectProperty(changeEvent.target, changeEvent.key),
-                    triggerValueStatus = trigger._getValueStatus(changeEvent.target);
+                    triggerValueStatus;
+
+                if (!trigger) {
+                    return;
+                }
+
+                triggerValueStatus = trigger._getValueStatus(changeEvent.target);
 
                 /*
                 If triggerValueStatus is a promise, then we know the property is being fetched.
@@ -7228,6 +7599,7 @@ DataService.addClassProperties(
                 - The snapshot may not help us since it could be a property resolved off the primary key
                     if(trigger._getValueStatus(object) == )
 
+
             */
                 //Commentting out the restriction to exclude created objects as we might want to
                 //use it for them as well
@@ -7235,10 +7607,30 @@ DataService.addClassProperties(
                 // if(!this._createdDataObjects || (this._createdDataObjects && !this._createdDataObjects.has(changeEvent.target))) {
                 //Needs to register the change so saving changes / update operations can use it later to decise what to send
                 //console.log("handleChange:",changeEvent);
+                // if (changeEvent.dispatchChain.length > 0) {
+                    // this._logEventChain(changeEvent);
+                // }
                 this.registerDataObjectChangesFromEvent(changeEvent);
                 //}
             },
         },
+
+        // _logEventChain: {
+        //     value: function (changeEvent) {
+        //         let name = changeEvent.target.name || changeEvent.target.objectDescriptor.name,
+        //         message = [
+        //             `Change Event Tracking`,
+        //             `${changeEvent.identifier}  ${name} ${changeEvent.type} --> `
+        //         ];
+
+        //         changeEvent.dispatchChain.forEach((event) => {
+        //             message.push(`${event.identifier} ${event.target.name || event.target.objectDescriptor.name} ${event.type} --> `);
+        //         });
+
+        //         console.log(message.join("\n"));
+
+        //     }
+        // },  
 
         /***************************************************************************
          * Saving Data
@@ -7311,7 +7703,8 @@ DataService.addClassProperties(
                     }
                     return mappingPromise.then(function () {
                         return self.saveRawData(record, object).then(function (data) {
-                            self.rootService.createdDataObjects.delete(object);
+                            self.rootService.unregisterCreatedDataObject(object);
+                            self.rootService.unregisterDataStreamsForObjectDescriptor(self.objectDescriptorForObject(object));
                             return data;
                         });
                     });
@@ -7322,7 +7715,8 @@ DataService.addClassProperties(
                         if (result) {
                             return result.then(
                                 function (success) {
-                                    self.rootService.createdDataObjects.delete(object);
+                                    self.rootService.unregisterCreatedDataObject(object);
+                                    self.rootService.unregisterDataStreamsForObjectDescriptor(self.objectDescriptorForObject(object));
                                     //Duck test of an operation
                                     // if(success.data) {
                                     //     return success.data;
@@ -7364,6 +7758,7 @@ DataService.addClassProperties(
                 } else if (service) {
                     promise = service[action](object).then(function () {
                         self.unregisterCreatedDataObject(object);
+                        self.rootService.unregisterDataStreamsForObjectDescriptor(self.objectDescriptorForObject(object));
                         return null;
                     });
                 }

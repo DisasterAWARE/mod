@@ -5,6 +5,7 @@ const   Worker = require("./worker").Worker,
         DESCENDING = DataOrdering.DESCENDING,    
         AuthorizationPolicy = require("../data/service/authorization-policy").AuthorizationPolicy,
         DataOperation = require("../data/service/data-operation").DataOperation,
+        ObjectDescriptor = require("../core/meta/object-descriptor").ObjectDescriptor,
         OperationCoordinator = require("../data/service/operation-coordinator").OperationCoordinator,
         Deserializer = require("../core/serialization/deserializer/montage-deserializer").MontageDeserializer,
         MontageSerializer = require("../core/serialization/serializer/montage-serializer").MontageSerializer,
@@ -606,10 +607,12 @@ exports.DataWorker = Worker.specialize( /** @lends DataWorker.prototype */{
             try {
                 var deserializedOperationPromise = this.deserializer.deserializeObject();
             } catch (ex) {
+                console.error(ex);
                 deserializedOperationPromise = this.tryToConvertMessageToDataOperation(message);
             }
         
             deserializedOperationPromise.catch((error) => {
+                console.error(error);
                 return this.tryToConvertMessageToDataOperation(message);
             })
             .then((deserializedOperation) => {
@@ -643,8 +646,8 @@ exports.DataWorker = Worker.specialize( /** @lends DataWorker.prototype */{
                         })
                     }
                 } else {
-                    console.error("No deserialization for ",serializedOperation);
-                    return Promise.reject("Unknown message: ",serializedOperation);    
+                    console.error("No deserialization for ",message);
+                    return Promise.reject("Unknown message: ",message);    
                 }
             });
 
@@ -658,6 +661,10 @@ exports.DataWorker = Worker.specialize( /** @lends DataWorker.prototype */{
 
             if(deserializedOperation && !deserializedOperation.target && deserializedOperation.dataDescriptor) {
                 deserializedOperation.target = this.mainService.objectDescriptorWithModuleId(deserializedOperation.dataDescriptor);
+            }
+
+            if (deserializedOperation.target) {
+                ObjectDescriptor.prepareToDispatchDataOperation(deserializedOperation.target);
             }
 
             //Add connection (custom) info the operation:

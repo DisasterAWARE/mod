@@ -1,10 +1,12 @@
 var RawValueToObjectConverter = require("./raw-value-to-object-converter").RawValueToObjectConverter,
     Criteria = require("../../core/criteria").Criteria,
+    DataOperation = require("../service/data-operation").DataOperation,
     DataQuery = require("../model/data-query").DataQuery,
     Map = require("../../core/collections/map").Map,
     syntaxProperties = require("../../core/frb/syntax-properties"),
     Uuid = require("core/uuid").Uuid,
     Promise = require("../../core/promise").Promise;
+
 /**
  * @class RawForeignValueToObjectConverter
  * @classdesc Converts a property value of raw data to the referenced object.
@@ -27,7 +29,7 @@ exports.RawForeignValueToObjectConverter = RawValueToObjectConverter.specialize(
     serializeSelf: {
         value: function (serializer) {
 
-            this.super(serializer);
+            RawValueToObjectConverter.prototype.serializeSelf.call(this, serializer);
 
             serializer.setProperty("combinesFetchData", this.combinesFetchData);
             
@@ -38,7 +40,7 @@ exports.RawForeignValueToObjectConverter = RawValueToObjectConverter.specialize(
     deserializeSelf: {
         value: function (deserializer) {
 
-            this.super(deserializer);
+            RawValueToObjectConverter.prototype.deserializeSelf.call(this, deserializer);
 
             var value = deserializer.getProperty("combinesFetchData");
             if (value !== undefined) {
@@ -50,7 +52,7 @@ exports.RawForeignValueToObjectConverter = RawValueToObjectConverter.specialize(
     /*
         cache:
 
-        Map: ObjectDescriptor -> Map: criteriaExpression -> Map: JSON.stringify(criteria.parameters) -> Promise
+        Map: ObjectDescriptor -> Map: criteriaExpression -> Map: criteria parameters key -> Promise
 
     */
     _fetchPromiseByObjectDescriptorByCriteriaExpressionByCriteriaParameters: {
@@ -80,10 +82,30 @@ exports.RawForeignValueToObjectConverter = RawValueToObjectConverter.specialize(
         }
     },
 
+    _criteriaParametersCacheKey: {
+        value: function (criteria) {
+            var parameters = criteria && criteria.parameters;
+
+            if (parameters == null || typeof parameters === "string") {
+                return parameters;
+            }
+
+            if (typeof parameters !== "object") {
+                return String(parameters);
+            }
+
+            try {
+                return JSON.stringify(parameters);
+            } catch (error) {
+                return parameters;
+            }
+        }
+    },
+
     _registeredFetchPromiseMapForObjectDescriptorCriteria: {
         value: function(objectDescriptor, criteria) {
             var criteriaExpressionMap = this._fetchPromiseMapForObjectDescriptorCriteria(objectDescriptor,criteria),
-                parametersKey = typeof criteria.parameters === "string" ? criteria.parameters : JSON.stringify(criteria.parameters);
+                parametersKey = this._criteriaParametersCacheKey(criteria);
 
             return criteriaExpressionMap.get(parametersKey);
         }
@@ -92,7 +114,7 @@ exports.RawForeignValueToObjectConverter = RawValueToObjectConverter.specialize(
     _registerFetchPromiseForObjectDescriptorCriteria: {
         value: function(fetchPromise, objectDescriptor, criteria) {
             var criteriaExpressionMap = this._fetchPromiseMapForObjectDescriptorCriteria(objectDescriptor,criteria),
-                parametersKey = typeof criteria.parameters === "string" ? criteria.parameters : JSON.stringify(criteria.parameters);
+                parametersKey = this._criteriaParametersCacheKey(criteria);
 
             return criteriaExpressionMap.set(parametersKey,fetchPromise);
         }
@@ -100,7 +122,7 @@ exports.RawForeignValueToObjectConverter = RawValueToObjectConverter.specialize(
     _unregisterFetchPromiseForObjectDescriptorCriteria: {
         value: function(objectDescriptor, criteria) {
             var criteriaExpressionMap = this._fetchPromiseMapForObjectDescriptorCriteria(objectDescriptor,criteria),
-            parametersKey = typeof criteria.parameters === "string" ? criteria.parameters : JSON.stringify(criteria.parameters);
+                parametersKey = this._criteriaParametersCacheKey(criteria);
 
             return criteriaExpressionMap.delete(parametersKey);
         }
@@ -122,7 +144,7 @@ exports.RawForeignValueToObjectConverter = RawValueToObjectConverter.specialize(
         }
     },
     _fetchConvertedDataForObjectDescriptorCriteria: {
-        value: function(typeToFetch, criteria, currentRule, registerMappedPropertiesAsChanged) {
+        value: function(typeToFetch, criteria, currentRule, registerMappedPropertiesAsChanged, referrerOperation) {
             var self = this;
 
             return this.service ? this.service.then(function (service) {
@@ -167,7 +189,7 @@ exports.RawForeignValueToObjectConverter = RawValueToObjectConverter.specialize(
 
 
                 if (self.serviceIdentifier) {
-                    criteria.parameters.serviceIdentifier = this.serviceIdentifier;
+                    criteria.parameters.serviceIdentifier = self.serviceIdentifier;
                 }
 
                 var fetchPromise = self._registeredFetchPromiseMapForObjectDescriptorCriteria(typeToFetch,criteria);
@@ -178,13 +200,13 @@ exports.RawForeignValueToObjectConverter = RawValueToObjectConverter.specialize(
                     if(!fetchPromise) {
 
                         /* HACK BEGIN - TO GET originId sent in DataOperation without impacting main postgreSQL path */
-                        var sourceType = currentRule.propertyDescriptor.owner,
-                            mapping = service.mappingForType(sourceType),
-                            rawDataPrimaryKeys = mapping.rawDataPrimaryKeys,
+                        var sourceType = currentRule && currentRule.propertyDescriptor && currentRule.propertyDescriptor.owner,
+                            mapping = sourceType && service.mappingForType(sourceType),
+                            rawDataPrimaryKeys = mapping && mapping.rawDataPrimaryKeys,
                             dataIdentifier,
                             sourceObjectSnapshot;
 
-                        if(rawDataPrimaryKeys.has(currentRule.sourcePath) && service.addsOriginIdToReadOperationContext) {
+                        if(rawDataPrimaryKeys && rawDataPrimaryKeys.has(currentRule.sourcePath) && service.addsOriginIdToReadOperationContext) {
                             if(typeof criteria.parameters === "string") {
                                 dataIdentifier = service.dataIdentifierForTypePrimaryKey(sourceType,criteria.parameters);
                             } else {
@@ -208,18 +230,22 @@ exports.RawForeignValueToObjectConverter = RawValueToObjectConverter.specialize(
 
                         query.hints = {rawDataService: service};
 
+                        if (referrerOperation) {
+                            query.hints.referrerOperation = referrerOperation;
+                        }
+
                         if(registerMappedPropertiesAsChanged){
                             query.hints.registerMappedPropertiesAsChanged = registerMappedPropertiesAsChanged;
                         }
 
-                        if(sourceObjectSnapshot?.originDataSnapshot) {
+                        if(sourceObjectSnapshot && sourceObjectSnapshot.originDataSnapshot) {
                             query.hints.originDataSnapshot = sourceObjectSnapshot.originDataSnapshot;
                         }
 
                         /*
                             Sounds twisted, but this is to deal with the case where we need to fetch to resolve a property of the object itself.
                         */
-                        if(((currentRule && (!currentRule.propertyDescriptor._valueDescriptorReference || !currentRule.propertyDescriptor.valueDescriptor)) && !(queryParts.readExpressions.includes(currentRule.targetPath))) || (currentRule.propertyDescriptor._valueDescriptorReference === currentRule.propertyDescriptor.owner)) {
+                        if(currentRule && currentRule.propertyDescriptor && (((!currentRule.propertyDescriptor._valueDescriptorReference || !currentRule.propertyDescriptor.valueDescriptor) && !(query.readExpressions && query.readExpressions.includes(currentRule.targetPath))) || (currentRule.propertyDescriptor._valueDescriptorReference === currentRule.propertyDescriptor.owner))) {
                             query.readExpressions = [currentRule.targetPath];
                         }
 
@@ -304,10 +330,16 @@ exports.RawForeignValueToObjectConverter = RawValueToObjectConverter.specialize(
                     */
 
                         fetchPromise = service.rootService.fetchData(query)
-                                .then(function(value) {
-                                    self._unregisterFetchPromiseForObjectDescriptorCriteria(typeToFetch, criteria);
-                                    return value;
-                                });
+                                .then(
+                                    function(value) {
+                                        self._unregisterFetchPromiseForObjectDescriptorCriteria(typeToFetch, criteria);
+                                        return value;
+                                    },
+                                    function(error) {
+                                        self._unregisterFetchPromiseForObjectDescriptorCriteria(typeToFetch, criteria);
+                                        throw error;
+                                    }
+                                );
 
                         self._registerFetchPromiseForObjectDescriptorCriteria(fetchPromise, typeToFetch, criteria);
                     } else {
@@ -351,12 +383,16 @@ exports.RawForeignValueToObjectConverter = RawValueToObjectConverter.specialize(
                         if(!queryParts) {
                             queryParts = {
                                 criteria: [],
-                                readExpressions: []/*,
+                                readExpressions: [],
+                                referrerOperations: []/*,
                                 hints: {}*/
                             };
                             self._pendingCriteriaByTypeToCombine.set(typeToFetch, queryParts);
                         }
                         queryParts.criteria.push(criteria);
+                        if (referrerOperation) {
+                            queryParts.referrerOperations.push(referrerOperation);
+                        }
 
                         /*
                             Sounds twisted, but this is to deal with the case where we need to fetch to resolve a property of the object itself.
@@ -486,13 +522,16 @@ exports.RawForeignValueToObjectConverter = RawValueToObjectConverter.specialize(
 
             query.hints = {rawDataService: service};
 
-
             if(queryParts.readExpressions && queryParts.readExpressions.length > 0) {
                 query.readExpressions = queryParts.readExpressions;
             }
 
             if(registerMappedPropertiesAsChanged) {
                 query.hints.registerMappedPropertiesAsChanged = registerMappedPropertiesAsChanged;
+            }
+
+            if(queryParts.referrerOperations) {
+                query.hints.referrerOperations = queryParts.referrerOperations;
             }
 
             //console.log("_combineFetchDataMicrotaskFunctionForTypeQueryParts query:",query);
@@ -695,9 +734,23 @@ exports.RawForeignValueToObjectConverter = RawValueToObjectConverter.specialize(
         value: Uuid.noValue
     },
 
+    _findScopedDataOperation: {
+        value: function (scope) {
+            let operation;
+            while (scope.parent && !operation) {
+                if (scope.value instanceof DataOperation) {
+                    operation = scope.value;
+                }
+                scope = scope.parent;
+            }
+            return operation;
+        }
+    },
+
    _convert: {
         value: function (scope, service) {
-            var v = scope.value;
+            var v = scope.value,
+                referrerOperation = this._findScopedDataOperation(scope);
             if((v && !(v instanceof Array )) || (v instanceof Array && v.length > 0)) {
                 var self = this,
                     //We put it in a local variable so we have the right value in the closure
@@ -705,6 +758,8 @@ exports.RawForeignValueToObjectConverter = RawValueToObjectConverter.specialize(
                     registerMappedPropertiesAsChanged = this.registerMappedPropertiesAsChanged,
                     criteria,
                     query;
+
+                
 
                 if(this.foreignDescriptorMappings) {
                     /*
@@ -736,7 +791,7 @@ exports.RawForeignValueToObjectConverter = RawValueToObjectConverter.specialize(
                             aCriteria;
                         while (anObjectDescriptor = mapIterator.next().value) {
                             aCriteria = this.convertCriteriaForValue(groupMap.get(anObjectDescriptor));
-                            promises.push(this._fetchConvertedDataForObjectDescriptorCriteria(anObjectDescriptor, aCriteria, currentRule, registerMappedPropertiesAsChanged));
+                            promises.push(this._fetchConvertedDataForObjectDescriptorCriteria(anObjectDescriptor, aCriteria, currentRule, registerMappedPropertiesAsChanged, referrerOperation));
 
                         }
 
@@ -763,7 +818,7 @@ exports.RawForeignValueToObjectConverter = RawValueToObjectConverter.specialize(
                             foreignKeyValue = v[rawDataProperty],
                             aCriteria = this.convertCriteriaForValue(foreignKeyValue);
 
-                            return this._fetchConvertedDataForObjectDescriptorCriteria(valueDescriptor, aCriteria, currentRule, registerMappedPropertiesAsChanged);
+                            return this._fetchConvertedDataForObjectDescriptorCriteria(valueDescriptor, aCriteria, currentRule, registerMappedPropertiesAsChanged, referrerOperation);
 
                         } else {
                             return Promise.resolve(null);
@@ -781,9 +836,9 @@ exports.RawForeignValueToObjectConverter = RawValueToObjectConverter.specialize(
 
                     // console.log("RawForeignValueToObjectConverter fetching for value:",v);
 
-                    return this._descriptorToFetch.then(function (typeToFetch) {
+                    return Promise.resolve(this._descriptorToFetch).then(function (typeToFetch) {
 
-                        return self._fetchConvertedDataForObjectDescriptorCriteria(typeToFetch, criteria, currentRule, registerMappedPropertiesAsChanged);
+                        return self._fetchConvertedDataForObjectDescriptorCriteria(typeToFetch, criteria, currentRule, registerMappedPropertiesAsChanged, referrerOperation);
 
                         // if (self.serviceIdentifier) {
                         //     criteria.parameters.serviceIdentifier = self.serviceIdentifier;

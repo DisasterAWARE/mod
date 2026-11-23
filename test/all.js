@@ -71,6 +71,7 @@ module.exports = require("mod/testing/run")
         // Events
         { name: "spec/events/active-target-spec", node: false },
         { name: "spec/events/eventmanager-spec", node: false },
+        { name: "spec/events/pointer-input-spec", node: false },
         { name: "spec/events/mutable-event-spec", node: false },
         { name: "spec/events/object-hierarchy-spec", node: false },
         //
@@ -129,6 +130,7 @@ module.exports = require("mod/testing/run")
         { name: "spec/data/data-property-descriptor" },
         { name: "spec/data/data-provider" },
         { name: "spec/data/data-service" },
+        { name: "spec/data/property-fetch-routing-spec" },
         { name: "spec/data/data-stream" },
         { name: "spec/data/expression-data-mapping" },
         { name: "spec/data/enumeration" },

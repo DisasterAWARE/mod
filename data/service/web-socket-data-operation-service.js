@@ -4,7 +4,7 @@ var DataService = require("./data-service").DataService,
     Promise = require("core/promise").Promise,
     Date = require("core/extras/date").Date,
     Range = require("core/range").Range,
-
+    ObjectDescriptor = require("core/meta/object-descriptor").ObjectDescriptor,
     evaluate = require("core/frb/evaluate"),
     Set = require("core/collections/set"),
     Map = require("core/collections/map"),
@@ -433,6 +433,7 @@ WebSocketDataOperationService.addClassProperties({
                         // }
                         //operation.target = self;
                         operation.rawDataService = this;
+                        ObjectDescriptor.prepareToDispatchDataOperation(operation.target);
                         defaultEventManager.handleEvent(operation);
 
                         operation.propagationPromise.then(() => {
@@ -823,6 +824,9 @@ WebSocketDataOperationService.addClassProperties({
                 it might be simpler, but probably a bit less efficient
 
             */
+            // if (readOperation.criteria && readOperation.criteria.expression === "originDataSnapshot.AzureGraphDataService.id == $id" && readOperation.target.name === "EmploymentPosition") {
+            //     debugger;
+            // }
             readOperationCompletionPromise = this.callDelegateMethod("rawDataServiceWillHandleReadOperation", this, readOperation);
             if(readOperationCompletionPromise) {
                 readOperationCompletionPromise = readOperationCompletionPromise.then((readOperation) => {
@@ -1013,6 +1017,7 @@ WebSocketDataOperationService.addClassProperties({
         value: function(operation) {
             this._socketOpenPromise.then(() => {
                 var serializedOperation = this._serializer.serializeObject(operation);
+
 
                  var operationDataKBSize = sizeof(serializedOperation) / 1024;
 

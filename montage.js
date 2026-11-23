@@ -32,7 +32,9 @@
     }
 }(this, function (require, exports, module) {
 
-    "use strict";
+    // Mop inlines legacy specialize modules into this factory. Keep the factory
+    // non-strict until callers using this.super() have been migrated away from
+    // Function.caller-based super resolution.
 
     // reassigning causes eval to not use lexical scope.
     //var globalEval = eval,
@@ -732,7 +734,7 @@ if(globalThis.browser) {
                         We're adding the module of that referrence, typiacally serialized as:
                         "ObjectDescriptorReference": {
                             "prototype": "mod/core/meta/object-descriptor-reference",
-                            "properties": {
+                            "values": {
                                 "valueReference": {
                                     "objectDescriptor": "Object_Descriptor_Name",
                                     "prototypeName": "Object_Descriptor__Prototype_Name",
@@ -741,7 +743,10 @@ if(globalThis.browser) {
                             }
                         },
                     */
-                    dependencies.add((iDependency = iLabelObject.properties.valueReference.objectDescriptorModule["%"]));
+                    var _refValues = iLabelObject.values || iLabelObject.properties;
+                    if (_refValues && _refValues.valueReference && _refValues.valueReference.objectDescriptorModule) {
+                        dependencies.add((iDependency = _refValues.valueReference.objectDescriptorModule["%"]));
+                    }
                     if(callback) {
                         callback(iDependency);
                     }
@@ -1142,6 +1147,7 @@ if(globalThis.browser) {
             };
 
             exports.Require = Require;
+            Require.delegate = exports;
 
             var montageLocation = URL.resolve(config.location, params.montageLocation);
 
@@ -1352,7 +1358,20 @@ if(globalThis.browser) {
 
     // Bootstrapping for multiple-platforms
     exports.getPlatform = function () {
-        if (typeof window !== "undefined" && window && window.document) {
+        if (typeof self !== "undefined" && typeof importScripts !== "undefined") {
+            var modLocation = global.PATH_TO_MOD || global.PATH_TO_MONTAGE || "node_modules/mod/",
+                cacheBust = global.MontageParams && global.MontageParams.cacheBust,
+                workerLocation;
+            if (modLocation.charAt(modLocation.length - 1) !== "/") {
+                modLocation += "/";
+            }
+            workerLocation = modLocation + "worker.js";
+            if (cacheBust) {
+                workerLocation += (workerLocation.indexOf("?") === -1 ? "?" : "&") + "cacheBust=" + encodeURIComponent(cacheBust);
+            }
+            importScripts(workerLocation);
+            return global.worker;
+        } else if (typeof window !== "undefined" && window && window.document) {
             return browserPlatform;
         } else if (typeof process !== "undefined") {
             return require("./node.js");
@@ -1361,7 +1380,9 @@ if(globalThis.browser) {
         }
     };
 
-    if (typeof window !== "undefined") {
+    if (typeof self !== "undefined" && typeof importScripts !== "undefined") {
+        exports.initMontage();
+    } else if (typeof window !== "undefined") {
         if (global.__MONTAGE_LOADED__) {
             console.warn("Montage already loaded!");
         } else {

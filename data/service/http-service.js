@@ -113,6 +113,10 @@ var HttpService = exports.HttpService = class HttpService extends RawDataService
             console.debug(this.name+" handleReadOperation(): EmploymentPosition read operation "+readOperation.id+" for "+readOperation.data.readExpressions+", "+readOperation.criteria.toString());
         }
 
+        // if(readOperation.target.name === "Person" || ) {
+            console.log(this.name+" handleReadOperation(): read operation "+readOperation.id);
+        // }
+
         /*
             This is to temporarily prevents a RawDataService to attempt to handle a readOperation that comes
             from a query coming from a mapping's converter that will have a very RawData-specific criteria that
@@ -197,6 +201,7 @@ var HttpService = exports.HttpService = class HttpService extends RawDataService
         } else {
             readOperationCompletionPromise = readOperationCompletionPromiseResolve = readOperationCompletionPromiseReject = undefined;
         }
+
 
         if (this.authenticationPolicy && this.authenticationPolicy === AuthenticationPolicy.UP_FRONT) {
             let identityPromise;
@@ -310,6 +315,8 @@ var HttpService = exports.HttpService = class HttpService extends RawDataService
                             tokenDataQuery.identity = resolvedIdentity;
                             tokenQueryDataStream = this.mainService.fetchData(tokenDataQuery);
 
+                            tokenDataQuery.hints = {referrerOperation: readOperation};
+
                             return tokenQueryDataStream.then((result) => {
                                 if (result && result.length === 1) {
                                     let accessToken = result[0];
@@ -330,7 +337,7 @@ var HttpService = exports.HttpService = class HttpService extends RawDataService
 
             })
                 .catch(error => {
-                    let responseOperation = this.responseOperationForReadOperation(readOperation.referrer ? readOperation.referrer : readOperation, error, null);
+                    let responseOperation = this.responseOperationForReadOperation(this.relevantOperationForResponse(readOperation), error, null);
                     console.error("Identity promise failed with error", error);
                     return responseOperation;
                 });
@@ -360,7 +367,7 @@ var HttpService = exports.HttpService = class HttpService extends RawDataService
             this.mapDataOperationToRawDataOperations(readOperation, readOperations)
                 .then(() => {
                     if(readOperations?.length === 0) {
-                        let responseOperation = this.responseOperationForReadOperation(readOperation.referrer ? readOperation.referrer : readOperation, null, []);
+                        let responseOperation = this.responseOperationForReadOperation(this.relevantOperationForResponse(readOperation), null, []);
 
                         responseOperation.target.dispatchEvent(responseOperation);
 
@@ -427,8 +434,8 @@ var HttpService = exports.HttpService = class HttpService extends RawDataService
                                             //     rawDataObject[iReadExpression] = iPropertyDescriptor.defaultValue || iPropertyDescriptor.defaultFalsyValue;
                                             // }
 
-                                            let responseOperation = this.responseOperationForReadOperation(readOperation.referrer ? readOperation.referrer : readOperation, null, rawData);
-                                            console.log("\t" + this.identifier + " handleReadOperation dispatch A responseOperation " + responseOperation.id, " for " + responseOperation.referrer.target.name + " like " + responseOperation.referrer.criteria);
+                                            let responseOperation = this.responseOperationForReadOperation(this.relevantOperationForResponse(readOperation), null, rawData);
+                                            console.log("\t" + this.identifier + " handleReadOperation dispatch A responseOperation " + responseOperation.id, responseOperation.referrer.id, " for " + responseOperation.referrer.target.name + " like " + responseOperation.referrer.criteria);
 
                                             responseOperation.target.dispatchEvent(responseOperation);
 
@@ -444,10 +451,10 @@ var HttpService = exports.HttpService = class HttpService extends RawDataService
                                             if (readOperation.clientId) {
                                                 error.stack = null;
                                             }
-                                            // responseOperation = this.responseOperationForReadOperation(readOperation.referrer ? readOperation.referrer : readOperation, error, null);
+                                            // responseOperation = this.responseOperationForReadOperation(this.relevantOperationForResponse(readOperation), error, null);
                                             //Send an empty response instead
-                                            let responseOperation = this.responseOperationForReadOperation(readOperation.referrer ? readOperation.referrer : readOperation, null, []);
-                                            console.log("\t" + this.identifier + " handleReadOperation dispatch B responseOperation " + responseOperation.id, " for " + responseOperation.referrer.target.name + " like " + responseOperation.referrer.criteria);
+                                            let responseOperation = this.responseOperationForReadOperation(this.relevantOperationForResponse(readOperation), null, []);
+                                            console.log("\t" + this.identifier + " handleReadOperation dispatch B responseOperation " + responseOperation.id, responseOperation.referrer.id, " for " + responseOperation.referrer.target.name + " like " + responseOperation.referrer.criteria);
 
                                             responseOperation.target.dispatchEvent(responseOperation);
 
@@ -493,7 +500,7 @@ var HttpService = exports.HttpService = class HttpService extends RawDataService
 
         })
             .catch((error) => {
-                let responseOperation = this.responseOperationForReadOperation(readOperation.referrer ? readOperation.referrer : readOperation, error, null);
+                let responseOperation = this.responseOperationForReadOperation(this.relevantOperationForResponse(readOperation), error, null);
                 console.error(error);
                 console.log("\t" + this.identifier + " handleReadOperation ERROR dispatch D responseOperation " + responseOperation.id, " for " + responseOperation.referrer.target.name + " like " + responseOperation.referrer.criteria);
                 responseOperation.target.dispatchEvent(responseOperation);
@@ -770,7 +777,7 @@ var HttpService = exports.HttpService = class HttpService extends RawDataService
 
                 mapping.mapFetchResponseToRawData(responseContent, rawData);
                 //console.debug("rawData: ",rawData);
-                let responseOperation = this.responseOperationForReadOperation(readOperation.referrer ? readOperation.referrer : readOperation, null, rawData, false /*isNotLast*/, readOperation.target/*responseOperationTarget*/);
+                let responseOperation = this.responseOperationForReadOperation(this.relevantOperationForResponse(readOperation), null, rawData, false /*isNotLast*/, readOperation.target/*responseOperationTarget*/);
                 console.log("\t" + this.identifier + " handleReadOperation dispatch " + responseOperation.type + " id " + responseOperation.id + " for read referrer id " + responseOperation.referrer.id + " for " + responseOperation.referrer.target.name + " like " + responseOperation.referrer.criteria);
 
                 responseOperation.target.dispatchEvent(responseOperation);
@@ -784,7 +791,7 @@ var HttpService = exports.HttpService = class HttpService extends RawDataService
             })
             .catch((error) => {
                 console.log(this.name + " Fetch Request:", iRequest + ", error: ", error);
-                let responseOperation = this.responseOperationForReadOperation(readOperation.referrer ? readOperation.referrer : readOperation, error, null);
+                let responseOperation = this.responseOperationForReadOperation(this.relevantOperationForResponse(readOperation), error, null);
                 console.error(error);
                 console.log(this.identifier + " handleReadOperation dispatch ERROR responseOperation " + responseOperation.id, " for " + responseOperation.referrer.target.name + " like " + responseOperation.referrer.criteria);
 

@@ -84,10 +84,20 @@ exports.PipelineConverter = Converter.specialize({
         value: function (input, index) {
             var self = this,
                 converter = this.converters[index],
-                output = converter.convert(input),
                 isFinalOutput = index === (this.converters.length - 1),
-                isPromise = this._isThenable(output),
+                output,
+                isPromise,
                 result;
+
+            if (this.currentRule && converter) {
+                converter.currentRule = converter.currentRule || this.currentRule;
+            }
+            if (this.registerMappedPropertiesAsChanged && converter) {
+                converter.registerMappedPropertiesAsChanged = converter.registerMappedPropertiesAsChanged || this.registerMappedPropertiesAsChanged;
+            }
+
+            output = converter.convert(input);
+            isPromise = this._isThenable(output);
 
             index++;
 

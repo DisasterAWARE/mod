@@ -82,7 +82,7 @@ function loggerToString(object) {
         return "NIL";
     }
 
-    return object._montage_metadata.objectName + ":" + Object.hash(object) + " id: " + object.identifier;
+    return (object._montage_metadata && object._montage_metadata.objectName) + ":" + Object.hash(object) + " id: " + object.identifier;
 }
 
 var CssBasedAnimation = Montage.specialize({
@@ -3166,7 +3166,7 @@ Component.addClassProperties({
      * @property {boolean}
      * @default false
      */
-    needsDraw: {
+     needsDraw: {
         enumerable: false,
         get: function () {
             return this._needsDraw;
@@ -3181,7 +3181,7 @@ Component.addClassProperties({
             if (this._needsDraw !== value) {
                 if (needsDrawLogger.isDebug) {
                     //jshint -W106
-                    needsDrawLogger.debug("needsDraw toggled " + value + " for " + this._montage_metadata.objectName);
+                    needsDrawLogger.debug("needsDraw toggled " + value + " for " + (this._montage_metadata && this._montage_metadata.objectName));
                     //jshint +W106
                 }
                 this._needsDraw = value;
@@ -4201,13 +4201,9 @@ Component.addClassProperties({
             if (element && element.classList && element.classList.length > 0) {
                 // important to initializae the classList first, so that the listener doesn't get installed.
                 if (!this._classList) {
-                    // we don't want to subscribe then unsubscribe and subscribe again to the ClassList Changes,
-                    // So we don't access to the getter of the property classList.
+                    // Avoid the classList getter until the initial classes have
+                    // been copied from the element.
                     this._classList = new Set();
-                } else {
-                    if (this._unsubscribeToClassListChanges) {
-                        this._unsubscribeToClassListChanges();
-                    }
                 }
 
                 var classList = element.classList;
@@ -4216,7 +4212,11 @@ Component.addClassProperties({
                     this._classList.add(classList[i]);
                 }
 
-                this._subscribeToToClassListChanges();
+                // The same Set survives host/template replacement. Keeping its
+                // listener avoids cancelling it while range changes are active.
+                if (!this._unsubscribeToClassListChanges) {
+                    this._subscribeToToClassListChanges();
+                }
             }
         },
     },
@@ -4719,7 +4719,7 @@ var RootComponent = Component.specialize(
                             if (needsDrawLogger.isDebug) {
                                 needsDrawLogger.debug(
                                     this,
-                                    "needsDraw = true for: " + childComponent._montage_metadata.exportedSymbol,
+                                    "needsDraw = true for: " + (childComponent._montage_metadata && childComponent._montage_metadata.exportedSymbol),
                                 );
                             }
                             childComponent.needsDraw = true;
