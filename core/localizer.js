@@ -513,7 +513,7 @@ var Localizer = exports.Localizer = Montage.specialize( /** @lends Localizer.pro
      *
      * @function
      * @param {string} key The key to the string in the {@link messages} object.
-     * @param {string} defaultMessage The value to use if key does not exist.
+     * @param {string} defaultMessage The fallback for a missing or blank translation.
      * @returns {Function} A function that accepts an object mapping variables
      * in the message string to values.
      */
@@ -531,14 +531,16 @@ var Localizer = exports.Localizer = Montage.specialize( /** @lends Localizer.pro
 
                 if (type === "function") {
                     return message;
-                } else if (type === "object") {
+                } else if (message && type === "object") {
                     if (!("message" in message)) {
                         throw new Error(message, "does not contain a 'message' property");
                     }
 
                     message = message.message;
                 }
-            } else {
+            }
+
+            if (message == null || (typeof message === "string" && !message.trim())) {
                 message = defaultMessage;
             }
 
@@ -603,7 +605,7 @@ var Localizer = exports.Localizer = Montage.specialize( /** @lends Localizer.pro
      * @function
      * @param {string} key The key to the string in the {@link messages}
      * object.
-     * @param {string} defaultMessage The value to use if key does not exist.
+     * @param {string} defaultMessage The fallback for a missing or blank translation.
      * @param {string} [defaultOnFail=true] Whether to use the default messages
      * if the messages fail to load.
      * @param {Function} [callback] Passed the message function.
