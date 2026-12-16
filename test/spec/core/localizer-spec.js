@@ -303,6 +303,18 @@ describe("core/localizer-spec", function () {
             it("uses the default if the key does not exist", function () {
                 expect(l.localizeSync("missing", "Missing key")()).toBe("Missing key");
             });
+            it("uses the default for empty and whitespace-only translations", function () {
+                l.messages = {empty: "", blank: "  \t", wrapped: {message: " "}, absent: null};
+                expect(l.localizeSync("empty", "Need Access?")()).toBe("Need Access?");
+                expect(l.localizeSync("blank", "Hello {name}")({name: "Ingrid"})).toBe("Hello Ingrid");
+                expect(l.localizeSync("wrapped", "Label")()).toBe("Label");
+                expect(l.localizeSync("absent", "Label")()).toBe("Label");
+                expect(l.localizeSync("blank")()).toBe("blank");
+            });
+            it("preserves nonblank translations including surrounding whitespace", function () {
+                l.messages = {label: " Access "};
+                expect(l.localizeSync("label", "Default")()).toBe(" Access ");
+            });
             it("returns the key if the key does not exist and no fallback is given", function () {
                 expect(l.localizeSync("missing")()).toBe("missing");
             });
